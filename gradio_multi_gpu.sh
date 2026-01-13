@@ -6,16 +6,16 @@ export TORCH_NCCL_BLOCKING_WAIT=1
 export TORCH_NCCL_ASYNC_ERROR_HANDLING=0
 export TORCH_NCCL_HEARTBEAT_TIMEOUT_SEC=86400
 
-CUDA_VISIBLE_DEVICES=0,1,2,3,4
+CUDA_VISIBLE_DEVICES=0,1
 export NCCL_DEBUG=WARN
 export NCCL_DEBUG_SUBSYS=OFF
 
 echo "=========================================="
-echo "Starting Gradio Web UI in Multi-GPU mode"
+echo "Starting Gradio Web UI in Multi-GPU mode (2 GPUs)"
 echo "=========================================="
 
 CUDA_VISIBLE_DEVICES=$CUDA_VISIBLE_DEVICES torchrun \
-    --nproc_per_node=5 \
+    --nproc_per_node=2 \
     --master_port=29502 \
     minimal_inference/gradio_app.py \
     --ulysses_size 1 \
@@ -31,9 +31,9 @@ CUDA_VISIBLE_DEVICES=$CUDA_VISIBLE_DEVICES torchrun \
     --sample_steps 4 \
     --sample_guide_scale 0 \
     --num_clip 100 \
-    --num_gpus_dit 4 \
+    --num_gpus_dit 1 \
     --sample_solver euler \
     --enable_vae_parallel \
-    --ckpt_dir ckpt/Wan2.2-S2V-14B/ \
+    --ckpt_dir /home/work/hckrs/models/LiveAvatar/Wan2.2-S2V-14B \
     --server_port 7860 \
     --server_name "0.0.0.0"
