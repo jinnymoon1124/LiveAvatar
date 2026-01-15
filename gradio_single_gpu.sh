@@ -2,7 +2,7 @@
 # Single GPU Gradio Launch Script
 
 
-CUDA_VISIBLE_DEVICES=7
+CUDA_VISIBLE_DEVICES=0
 export NCCL_DEBUG=WARN
 export NCCL_DEBUG_SUBSYS=OFF
 
@@ -30,7 +30,7 @@ CUDA_VISIBLE_DEVICES=$CUDA_VISIBLE_DEVICES torchrun  \
     --num_gpus_dit 1 \
     --sample_solver euler \
     --single_gpu \
-    --ckpt_dir ckpt/Wan2.2-S2V-14B/ \
+    --ckpt_dir /home/work/hckrs/models/LiveAvatar/Wan2.2-S2V-14B \
     --server_port 7860 \
     --server_name "0.0.0.0"
 

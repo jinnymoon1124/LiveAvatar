@@ -1,0 +1,44 @@
+📌 4 GPU 사용
+원래 설계된 구성:
+
+
+torchrun \
+    --nproc_per_node=4 \
+    minimal_inference/gradio_app.py \
+    ...
+    --num_gpus_dit 3 \
+    --enable_vae_parallel
+
+동작:
+GPU 0, 1, 2: DiT 병렬 추론
+GPU 3: VAE 병렬 디코딩
+
+
+📌 실시간 스트리밍
+s2v_streaming_interact.py
+readme >> - Experimental real-time streaming inference on at least H800 GPUs
+h800 이상 gpu 필요
++ 현재 공개된 코드 없음 
+(참고 : https://github.com/Alibaba-Quark/LiveAvatar/issues/30)
+
+
+파라미터 설명
+1. 생성 클립 수 (num_clip): 100
+의미: 생성할 비디오 클립 개수
+동작: 오디오 길이에 맞춰 자동 조정됨
+권장: 오디오 길이에 따라 자동 설정 (10~100)
+
+2. 샘플링 스텝 수 (sample_steps): 4
+의미: 디퓨전 샘플링 반복 횟수
+동작: 높을수록 품질 향상, 속도 저하
+권장: 4~8 (4는 빠르지만 품질 낮음, 8~12는 더 자연스러움)
+
+3. 가이던스 스케일 (sample_guide_scale): 0
+의미: 프롬프트 준수 강도 (Classifier-Free Guidance)
+동작: 높을수록 프롬프트에 더 충실, 낮을수록 자연스러움
+권장: 0~3.0 (0은 매우 자연스럽지만 프롬프트 준수 낮음, 3.0~5.0은 균형)
+
+4. 클립당 프레임 수 (infer_frames): 48
+의미: 각 클립에서 생성할 프레임 수
+동작: 높을수록 더 긴 클립, 메모리 사용 증가
+권장: 48~80 (48은 기본, 80은 더 긴 클립)

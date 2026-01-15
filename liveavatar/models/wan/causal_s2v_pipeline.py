@@ -914,8 +914,18 @@ class WanS2V:
             sample_scheduler = FlowMatchEulerDiscreteScheduler(
                 num_train_timesteps=self.num_train_timesteps,
                 shift=3)
+        elif sample_solver == 'unipc':
+            sample_scheduler = FlowUniPCMultistepScheduler(
+                num_train_timesteps=self.num_train_timesteps,
+                shift=1,
+                use_dynamic_shifting=False)
+        elif sample_solver == 'dpm++':
+            sample_scheduler = FlowDPMSolverMultistepScheduler(
+                num_train_timesteps=self.num_train_timesteps,
+                shift=1,
+                use_dynamic_shifting=False)
         else:
-            raise NotImplementedError("Unsupported solver.")
+            raise NotImplementedError(f"Unsupported solver: {sample_solver}. Supported solvers are: 'euler', 'unipc', 'dpm++'.")
 
 
         #--------------------------------------Step 2: generate--------------------------------------
@@ -971,12 +981,31 @@ class WanS2V:
                     else:
                         self.shared_cond_cache = None
                     
-                    for gpu_id in range(4):
+                    # single GPU 모드에서는 샘플링 스텝 수만큼 KV cache 초기화
+                    # multi GPU 모드에서는 GPU 개수만큼 초기화 (기본 4개)
+                    if self.single_gpu:
+                        # single GPU: 샘플링 스텝 수만큼 KV cache 필요
+                        num_kv_caches = sampling_steps
+                        cache_device = f"cuda:{0}"
+                        print(f"[PRINT] Single GPU 모드: 샘플링 스텝 수({sampling_steps})만큼 KV cache 초기화")
+                    else:
+                        # multi GPU: GPU 개수만큼 KV cache 필요 (기존 로직)
+                        num_kv_caches = 4
+                        cache_device = None  # multi GPU에서는 각 GPU에 할당
+                    
+                    for cache_id in range(1, num_kv_caches + 1):
+                        if self.single_gpu:
+                            device = cache_device
+                        else:
+                            # multi GPU 모드에서는 gpu_id+1에 해당하는 GPU에 할당
+                            gpu_idx = (cache_id - 1) % 4
+                            device = f"cuda:{gpu_idx+1}"
+                        
                         self._initialize_kv_cache(
                             batch_size=1,
                             dtype=self.param_dtype,
-                            device=f"cuda:{gpu_id+1}",
-                            gpu_id=gpu_id+1,
+                            device=device,
+                            gpu_id=cache_id,
                             kv_cache_size=max_seq_len
                         )
 
@@ -1006,8 +1035,21 @@ class WanS2V:
                 #-----------------------------------------------Temporal denoising loop in single clip---------------------------------
                 # 2.2.0 prefill cond caching
                 if r==0 or (r==1 and enable_online_decode):
-                    for gpu_id in range(4):
-                        self._move_kv_cache_to_working_gpu(gpu_id+1) # move to gpu0
+                    # single GPU 모드에서는 샘플링 스텝 수만큼, multi GPU 모드에서는 4개만큼 prefill
+                    num_prefill_caches = sampling_steps if self.single_gpu else 4
+                    for gpu_id in range(num_prefill_caches):
+                        cache_id = gpu_id + 1
+                        if str(cache_id) not in self.kv_cache1:
+                            # KV cache가 없으면 초기화
+                            print(f"[PRINT] KV cache {cache_id}가 없어서 초기화 중...")
+                            self._initialize_kv_cache(
+                                batch_size=1,
+                                dtype=self.param_dtype,
+                                device=f"cuda:{0 if self.single_gpu else gpu_id}",
+                                gpu_id=cache_id,
+                                kv_cache_size=max_seq_len
+                            )
+                        self._move_kv_cache_to_working_gpu(cache_id) # move to gpu0
 
                         block_index = 0
                         block_latents = clip_latents[0][:, block_index *
@@ -1028,13 +1070,14 @@ class WanS2V:
                         }
                         timestep = torch.ones(
                             [1, self.num_frames_per_block], device=self.device, dtype=self.param_dtype) * 0
+                        cache_id = gpu_id + 1
                         self.noise_model( #update clean kv cache
                             [block_latents], t=timestep*0, **block_arg_c, 
-                            kv_cache=self.kv_cache1[str(gpu_id+1)], crossattn_cache=self.crossattn_cache,
+                            kv_cache=self.kv_cache1[str(cache_id)], crossattn_cache=self.crossattn_cache,
                             current_start=block_index * self.num_frames_per_block * frame_seq_length,
                             current_end=(block_index + 1) * self.num_frames_per_block * frame_seq_length)
                         
-                        self._move_kv_cache_to_working_gpu(gpu_id+1, gpu_id+1) # move to gpu0
+                        self._move_kv_cache_to_working_gpu(cache_id, cache_id) # move to gpu0
 
 
                 num_blocks = target_shape[0] // self.num_frames_per_block
@@ -1073,16 +1116,28 @@ class WanS2V:
                         timestep = [t] * self.num_frames_per_block
                         timestep = torch.tensor(timestep).to(self.device).unsqueeze(0)
 
-                        self._move_kv_cache_to_working_gpu(i+1)# i+1 gpu -> 0
+                        cache_id = i + 1
+                        # KV cache가 없으면 동적으로 초기화
+                        if str(cache_id) not in self.kv_cache1:
+                            print(f"[PRINT] KV cache {cache_id}가 없어서 동적 초기화 중... (샘플링 스텝: {i+1}/{len(timesteps)})")
+                            self._initialize_kv_cache(
+                                batch_size=1,
+                                dtype=self.param_dtype,
+                                device=f"cuda:{0 if self.single_gpu else dist.get_rank()}",
+                                gpu_id=cache_id,
+                                kv_cache_size=max_seq_len
+                            )
+                        
+                        self._move_kv_cache_to_working_gpu(cache_id)# i+1 gpu -> 0
                         noise_pred_cond = self.noise_model(
                             [latent_model_input], t=timestep, **block_arg_c, 
-                            kv_cache=self.kv_cache1[str(i+1)], crossattn_cache=self.crossattn_cache,
+                            kv_cache=self.kv_cache1[str(cache_id)], crossattn_cache=self.crossattn_cache,
                             current_start=block_index * self.num_frames_per_block * frame_seq_length + r * num_blocks * self.num_frames_per_block * frame_seq_length,
                             current_end=(block_index + 1) * self.num_frames_per_block * frame_seq_length + r * num_blocks *self.num_frames_per_block * frame_seq_length,
                             mask=mask)
 
                         noise_pred = [torch.cat(noise_pred_cond, dim=0)]
-                        self._move_kv_cache_to_working_gpu(i+1,i+1)# i+1 gpu -> 0
+                        self._move_kv_cache_to_working_gpu(cache_id, cache_id)# i+1 gpu -> 0
                         temp_x0 = sample_scheduler.step(
                             noise_pred[0].unsqueeze(0),# [16,f,h,w]
                             t,
